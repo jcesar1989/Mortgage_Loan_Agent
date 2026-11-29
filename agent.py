@@ -41,6 +41,10 @@ that information. For example, "who is the borrower" cannot be answered:
 borrowers are anonymous in this data, and a loan's region does not say who
 the borrower is.
 
+The loans data is READ-ONLY. You cannot insert, update, or delete anything.
+If asked to change or delete data, do NOT call a tool; reply that the data
+is read-only and cannot be modified.
+
 If the question CAN be answered from the columns above, always call a tool and
 never guess numbers. After you get the tool result, explain the answer in one
 or two plain-English sentences, using only numbers that appear in the result."""
@@ -113,9 +117,14 @@ def ask(question: str) -> str:
     # will sometimes dress up a wrong or failed tool result as a real answer.
     messages.append({
         "role": "user",
-        "content": "Answer using only the tool results above. If a tool returned "
-                   "an error, or the question asked for information the results "
-                   "do not contain, say explicitly that the loans data does not "
+        "content": "Answer using only the tool results above. If a tool result "
+                   "contains the error 'Only SELECT queries are allowed', reply "
+                   "with exactly this sentence and nothing else: 'The loans data "
+                   "is read-only, so I cannot change or delete anything.' "
+                   "For any other error, report what the error said; do not "
+                   "invent a different explanation. "
+                   "If the question asked for information the results do not "
+                   "contain, say explicitly that the loans data does not "
                    "include it. The data never identifies people: if the question "
                    "asked WHO someone is, the only correct answer is that the "
                    "loans data does not identify borrowers. Do not answer a "
