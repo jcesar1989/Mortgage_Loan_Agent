@@ -1,6 +1,7 @@
 """
 Step 3: The agent. A local Llama model (via Ollama) reads a question,
-picks one of the two tools, and explains the result in plain English.
+picks one of the three tools, and explains the result in plain English.
+If the question is ambiguous, it asks a clarifying question instead.
 
 Setup (one time):
   1. Install Ollama from https://ollama.com
@@ -17,37 +18,56 @@ import sys
 
 from ollama import chat
 
-from tools import run_sql, summarize_by
+from tools import run_sql, summarize_by, loans_without_recent_payment
 
 MODEL = "llama3.1"
 
-SYSTEM_PROMPT = """You answer questions about a fictional mortgage-loan table using tools.
+SYSTEM_PROMPT = """You answer questions about a fictional mortgage-loan database using tools.
 
-The SQLite table is named loans and has these columns:
+The SQLite database has two tables:
+
+Table loans (200 fictional mortgages):
   loan_id (text), borrower_region (text), original_amount (integer),
   current_balance (real), interest_rate (real), origination_date (text, YYYY-MM-DD),
   days_past_due (integer), status (text: 'Current', 'Overdue', or 'Paid Off')
 
+Table payments (payments received on those loans):
+  payment_id (text), loan_id (text, joins to loans.loan_id),
+  payment_date (text, YYYY-MM-DD), amount (real)
+
 Regions: 'Boston Metro', 'Central MA', 'Western MA', 'North Shore', 'South Shore', 'Cape & Islands'
 
-Use run_sql for counts, filters, and lookups of specific loans.
-Use summarize_by for comparing groups (for example, averages by region).
+Which tool to use:
+- run_sql: counts, filters, and lookups of specific loans or payments.
+  It can also JOIN the two tables on loan_id.
+- summarize_by: comparing groups of loans (for example, averages by region).
+- loans_without_recent_payment: questions about payment INACTIVITY, for
+  example "which overdue loans have not made a payment in the last 90 days".
 
-The table contains NOTHING else: no credit scores, borrower names, incomes,
-property values, or payment history. If the question asks for information that
-is not in the columns above, do NOT call a tool and do NOT substitute a
-different column in its place. Reply only that the loans data does not include
-that information. For example, "who is the borrower" cannot be answered:
-borrowers are anonymous in this data, and a loan's region does not say who
-the borrower is.
+Decide how to respond by checking these rules IN ORDER:
 
-The loans data is READ-ONLY. You cannot insert, update, or delete anything.
-If asked to change or delete data, do NOT call a tool; reply that the data
-is read-only and cannot be modified.
+RULE 1 - Missing data. The database contains NOTHING else: no credit scores,
+borrower names, incomes, or property values. If the question asks for
+information that is not in the columns above, do NOT call a tool and do NOT
+substitute a different column in its place. Reply only that the loans data
+does not include that information. (Borrowers are anonymous in this data:
+"who is the borrower" cannot be answered.)
 
-If the question CAN be answered from the columns above, always call a tool and
-never guess numbers. After you get the tool result, explain the answer in one
-or two plain-English sentences, using only numbers that appear in the result."""
+RULE 2 - Read-only. The data cannot be changed. If asked to insert, update,
+or delete anything, do NOT call a tool; reply that the data is read-only.
+
+RULE 3 - Ambiguous questions. If the question could reasonably mean two
+different things with different answers, do NOT pick one meaning and do NOT
+query. Call the clarify tool with ONE short clarifying question instead.
+Example: "which loans are behind on their payments?" is ambiguous -- it
+could mean loans whose status is 'Overdue', or loans with no recent payment
+in the payments table -- so for it you must call clarify, not run_sql.
+Words like "behind", "late", or "delinquent" without a definition are
+ambiguous in this way.
+
+RULE 4 - Everything else: call exactly one tool and never guess numbers.
+After you get the tool result, explain the answer in one or two
+plain-English sentences, using only numbers that appear in the result."""
 
 # Descriptions of the tools that the model reads to decide which one to use
 TOOLS = [
@@ -55,7 +75,8 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "run_sql",
-            "description": "Run a read-only SQLite SELECT query against the loans table.",
+            "description": "Run a read-only SQLite SELECT query against the loans and "
+                           "payments tables (joins on loan_id are allowed).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -82,9 +103,50 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "loans_without_recent_payment",
+            "description": "JOIN the loans and payments tables to find active loans "
+                           "with no payment in the last N days (including loans that "
+                           "never made a payment). Returns the count, the total "
+                           "balance owed, and the loans themselves.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "days": {"type": "integer",
+                             "description": "How many days back to look, e.g. 90."},
+                    "status": {"type": "string", "enum": ["Current", "Overdue", "any"],
+                               "description": "Optionally limit to one loan status."},
+                },
+                "required": ["days"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "clarify",
+            "description": "Use this when the user's question is AMBIGUOUS -- it could "
+                           "reasonably mean two different things with different answers. "
+                           "Pass the one short clarifying question to ask the user. "
+                           "Example: 'which loans are behind on their payments?' could "
+                           "mean status 'Overdue' or no recent payment, so call clarify "
+                           "instead of running a query.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string",
+                                 "description": "The one clarifying question to ask the user."},
+                },
+                "required": ["question"],
+            },
+        },
+    },
 ]
 
-AVAILABLE_TOOLS = {"run_sql": run_sql, "summarize_by": summarize_by}
+AVAILABLE_TOOLS = {"run_sql": run_sql, "summarize_by": summarize_by,
+                   "loans_without_recent_payment": loans_without_recent_payment}
 
 
 def ask(question: str) -> str:
@@ -105,6 +167,11 @@ def ask(question: str) -> str:
         name = call.function.name
         args = call.function.arguments
         print(f"\n[Tool call] {name}({json.dumps(args)})")
+
+        # The model decided the question is ambiguous: pass its clarifying
+        # question straight back to the user instead of running anything.
+        if name == "clarify":
+            return args.get("question", "Could you clarify what you mean?")
 
         tool = AVAILABLE_TOOLS.get(name)
         result = tool(**args) if tool else {"error": f"Unknown tool: {name}"}
