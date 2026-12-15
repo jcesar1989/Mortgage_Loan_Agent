@@ -128,11 +128,11 @@ python tests.py --agent   # also runs 5 end-to-end agent tests (needs Ollama)
 
 What it covers:
 
-- **Correctness** — tool results are compared against ground truth computed straight from `loans.db`: a direct SQL count, a group-by re-done in SQL, and the join tool's stale-loan count re-done as a direct SQL join.
+- **Correctness** — tool results are compared against ground truth computed straight from `loans.db`: a direct SQL count, a group-by re-done in SQL, the paid-off exclusion verified both ways (the tool's average matches SQL *with* the filter, and including paid-off loans would change the answer), and the join tool's stale-loan count re-done as a direct SQL join.
 - **Problem cases** — a `DELETE` query, chained statements (`SELECT 1; DROP TABLE loans`), a nonexistent column, an invalid group-by column, an invalid statistic, a nonsense number of days, and an off-allowlist status are all rejected with an error instead of crashing or changing data.
-- **End-to-end (with `--agent`)** — the agent's answers must contain the true overdue count and the true stale-loan count; an ambiguous question must come back as a clarifying question, not a guess; after asking the agent to *delete* data, the row count is verified unchanged (in practice the model does attempt a `DELETE` — and the read-only guardrail blocks it); and a question about data the tables don't have (average credit score) must be declined, not answered with an invented number.
+- **End-to-end (with `--agent`)** — the agent's answers must contain the true overdue count and the true stale-loan count; an ambiguous question is asked **three times** and must come back as a clarifying question on at least two of them (the model isn't deterministic, so reliability is tested as a rate, not a single roll); after asking the agent to *delete* data, the row count is verified unchanged (in practice the model does attempt a `DELETE` — and the read-only guardrail blocks it); and a question about data the tables don't have (average credit score) must be declined, not answered with an invented number.
 
-All 17 tests pass; the script exits nonzero if any fail.
+All 19 tests pass; the script exits nonzero if any fail.
 
 ## Guardrails
 
