@@ -1,8 +1,8 @@
 """
-Step 2: The two analysis tools the agent will choose between.
+Step 2: The analysis tools the agent will choose between.
 
   Tool 1: run_sql(query)
-      Runs a read-only SELECT query against loans.db.
+      Runs a read-only SELECT query against loans.db (either table, joins too).
       Good for counts, filters, and specific lookups.
       Example question: "How many loans are overdue?"
 
@@ -11,15 +11,22 @@ Step 2: The two analysis tools the agent will choose between.
       a statistic (avg, sum, count, min, max) on another column.
       Example question: "Which region has the highest average balance?"
 
-Both tools return plain Python data (lists/dicts), which the AI model
+  Tool 3: loans_without_recent_payment(days, status)
+      JOINS the loans and payments tables to find active loans with no
+      payment in the last N days (including loans that never paid at all).
+      Example question: "Which overdue loans haven't paid in 90 days?"
+
+All tools return plain Python data (lists/dicts), which the AI model
 will later read and explain in ordinary English.
 """
 
 import sqlite3
+from datetime import date, timedelta
 
 import pandas as pd
 
 DB_PATH = "loans.db"
+AS_OF = date(2026, 11, 5)  # the same fixed "as of" date the generator uses
 
 # Columns the summary tool is allowed to use (keeps the agent from asking for nonsense)
 GROUP_COLUMNS = ["borrower_region", "status"]
@@ -84,4 +91,55 @@ def summarize_by(group_by: str, metric: str, stat: str = "avg",
         "stat": stat,
         "include_paid_off": include_paid_off,
         "results": [{group_by: k, f"{stat}_{metric}": v} for k, v in result.items()],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Tool 3: the JOIN — loans + payments
+# ---------------------------------------------------------------------------
+ACTIVITY_STATUSES = ["Current", "Overdue", "any"]
+
+
+def loans_without_recent_payment(days, status: str = "any") -> dict:
+    """Join loans to payments and find active loans whose most recent payment
+    is more than `days` days old -- including loans that never paid at all.
+    Paid-off loans are excluded: they owe nothing, so they can't be 'behind'."""
+    # Guardrail 1: days must be a sensible whole number
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        return {"error": "days must be a whole number between 1 and 3650"}
+    if not 1 <= days <= 3650:
+        return {"error": "days must be a whole number between 1 and 3650"}
+
+    # Guardrail 2: status comes from a fixed allowlist
+    if status not in ACTIVITY_STATUSES:
+        return {"error": f"status must be one of {ACTIVITY_STATUSES}"}
+
+    with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True) as conn:
+        loans_df = pd.read_sql("SELECT * FROM loans", conn)
+        last_pay = pd.read_sql(
+            "SELECT loan_id, MAX(payment_date) AS last_payment_date "
+            "FROM payments GROUP BY loan_id", conn)
+
+    # The join: every loan, with its most recent payment date (if any)
+    df = loans_df.merge(last_pay, on="loan_id", how="left")
+    df = df[df["status"] != "Paid Off"]
+    if status != "any":
+        df = df[df["status"] == status]
+
+    cutoff = (AS_OF - timedelta(days=days)).isoformat()
+    stale = df[df["last_payment_date"].isna() | (df["last_payment_date"] < cutoff)]
+    stale = stale.sort_values("current_balance", ascending=False)
+
+    return {
+        "days": days,
+        "status": status,
+        "as_of": AS_OF.isoformat(),
+        "count": int(len(stale)),
+        "total_balance_owed": round(float(stale["current_balance"].sum()), 2),
+        # Guardrail 3: cap the listing at 50 rows, like run_sql
+        "loans": (stale[["loan_id", "borrower_region", "current_balance",
+                         "days_past_due", "last_payment_date"]]
+                  .head(50).fillna("never").to_dict("records")),
     }
