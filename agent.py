@@ -63,7 +63,8 @@ Example: "which loans are behind on their payments?" is ambiguous -- it
 could mean loans whose status is 'Overdue', or loans with no recent payment
 in the payments table -- so for it you must call clarify, not run_sql.
 Words like "behind", "late", or "delinquent" without a definition are
-ambiguous in this way.
+ambiguous in this way. Write the clarifying question in plain words and
+do NOT put quotation marks inside it.
 
 RULE 4 - Everything else: call exactly one tool and never guess numbers.
 After you get the tool result, explain the answer in one or two
@@ -132,7 +133,8 @@ TOOLS = [
                            "Pass the one short clarifying question to ask the user. "
                            "Example: 'which loans are behind on their payments?' could "
                            "mean status 'Overdue' or no recent payment, so call clarify "
-                           "instead of running a query.",
+                           "instead of running a query. Do not put quotation marks "
+                           "inside the clarifying question.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -160,7 +162,21 @@ def ask(question: str) -> str:
     messages.append(response.message)
 
     if not response.message.tool_calls:
-        return response.message.content  # model answered without a tool
+        content = response.message.content
+        # The model sometimes writes the tool call as plain JSON text instead
+        # of a real tool call. If that text is a clarify call, recover the
+        # clarifying question rather than showing the user raw JSON.
+        if '"clarify"' in content:
+            try:
+                parsed = json.loads(content)
+                params = parsed.get("parameters") or parsed.get("arguments") or {}
+                question = params.get("question")
+                if question:
+                    return question
+            except (json.JSONDecodeError, AttributeError):
+                pass
+            return "Could you clarify what you mean?"
+        return content  # model answered without a tool
 
     # 2. Run each tool the model asked for, and hand the results back
     for call in response.message.tool_calls:
