@@ -1,6 +1,6 @@
 # Mortgage Loan Agent
 
-> **Deliverables:** [`Mortgage_Loan_Agent_Demo.pptx`](Mortgage_Loan_Agent_Demo.pptx) (class presentation) · [`Mortgage_Loan_Agent_V1_vs_V2.pptx`](Mortgage_Loan_Agent_V1_vs_V2.pptx) (final version comparison) · [`Mortgage_Loan_Agent_Project_Document.pdf`](Mortgage_Loan_Agent_Project_Document.pdf) (project document)
+> **Deliverables:** [`Mortgage_Loan_Agent_Final_Report.pdf`](Mortgage_Loan_Agent_Final_Report.pdf) (final project report) · [`Mortgage_Loan_Agent_OnePager.pptx`](Mortgage_Loan_Agent_OnePager.pptx) (one-page overview)
 
 A small AI agent that answers plain-English questions about a fictional mortgage-loan portfolio. A local Llama model (running through [Ollama](https://ollama.com)) reads your question, decides which of three analysis tools to call — or asks a clarifying question if yours is ambiguous — runs it against a two-table SQLite database, and explains the result in ordinary English.
 
