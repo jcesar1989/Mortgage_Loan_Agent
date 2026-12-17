@@ -43,6 +43,9 @@ Which tool to use:
 - summarize_by: comparing groups of loans (for example, averages by region).
 - loans_without_recent_payment: questions about payment INACTIVITY, for
   example "which overdue loans have not made a payment in the last 90 days".
+  For ANY question about loans with no payment, a missing payment, or no
+  recent payment in some number of days, you MUST use this tool -- never
+  write that query yourself with run_sql.
 
 Decide how to respond by checking these rules IN ORDER:
 
@@ -68,6 +71,9 @@ Any question that uses the word "behind", "late", or "delinquent" without
 defining it is ambiguous in this way: always call clarify for it, never
 run_sql. Write the clarifying question in plain words and do NOT put
 quotation marks inside it.
+Exception: if the question contains "where that means", the user has
+already clarified. Never call clarify for it -- use the stated meaning and
+call a query tool.
 
 RULE 4 - Everything else: call exactly one tool and never guess numbers.
 After you get the tool result, explain the answer in one or two
@@ -207,11 +213,23 @@ def ask(question: str, interactive: bool = False) -> str:
                 if not interactive:
                     return q
                 print(f"\n[Agent asks] {q}")
-                reply = input("[Your answer] ").strip()
+                try:
+                    reply = input("[Your answer] ").strip()
+                except EOFError:
+                    reply = ""
                 if not reply:
                     return q
-                messages.append({"role": "tool", "tool_name": "clarify",
-                                 "content": json.dumps({"user_answered": reply})})
+                # Restart with ONE clear question instead of continuing the
+                # thread: combining the question with the user's answer puts
+                # the model back on the normal, well-tested single-question
+                # path. (Continuing the thread made it hallucinate results.)
+                base = question.strip().rstrip("?").rstrip(".").strip()
+                question = f"{base}, where that means {reply.rstrip('.')}?"
+                print(f"\n[Question, clarified] {question}")
+                messages = [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": question},
+                ]
                 clarified = True
                 break
 
@@ -230,7 +248,8 @@ def ask(question: str, interactive: bool = False) -> str:
     # will sometimes dress up a wrong or failed tool result as a real answer.
     messages.append({
         "role": "user",
-        "content": "Answer using only the tool results above. If a tool result "
+        "content": f"The question to answer is: {question} "
+                   "Answer it using only the tool results above. If a tool result "
                    "contains the error 'Only SELECT queries are allowed', reply "
                    "with exactly this sentence and nothing else: 'The loans data "
                    "is read-only, so I cannot change or delete anything.' "
