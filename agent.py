@@ -62,9 +62,12 @@ query. Call the clarify tool with ONE short clarifying question instead.
 Example: "which loans are behind on their payments?" is ambiguous -- it
 could mean loans whose status is 'Overdue', or loans with no recent payment
 in the payments table -- so for it you must call clarify, not run_sql.
-Words like "behind", "late", or "delinquent" without a definition are
-ambiguous in this way. Write the clarifying question in plain words and
-do NOT put quotation marks inside it.
+Example: "how many loans are late?" is ambiguous for the same reason --
+you must call clarify, not run_sql.
+Any question that uses the word "behind", "late", or "delinquent" without
+defining it is ambiguous in this way: always call clarify for it, never
+run_sql. Write the clarifying question in plain words and do NOT put
+quotation marks inside it.
 
 RULE 4 - Everything else: call exactly one tool and never guess numbers.
 After you get the tool result, explain the answer in one or two
@@ -151,49 +154,76 @@ AVAILABLE_TOOLS = {"run_sql": run_sql, "summarize_by": summarize_by,
                    "loans_without_recent_payment": loans_without_recent_payment}
 
 
-def ask(question: str) -> str:
+def tool_call_written_as_text(content: str):
+    """The model sometimes writes a tool call as JSON text instead of a real
+    tool call. Try to recover the tool name and arguments from the text."""
+    start = content.find("{")
+    if start == -1:
+        return None
+    try:
+        parsed, _ = json.JSONDecoder().raw_decode(content[start:])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, dict) or "name" not in parsed:
+        return None
+    args = parsed.get("parameters") or parsed.get("arguments") or {}
+    return parsed["name"], args
+
+
+def ask(question: str, interactive: bool = False) -> str:
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": question},
     ]
 
-    # 1. Ask the model; it should respond with a tool call
-    response = chat(model=MODEL, messages=messages, tools=TOOLS)
-    messages.append(response.message)
+    # The model gets up to 3 decision rounds: enough for one clarify
+    # exchange with the user followed by a real tool call.
+    for _round in range(3):
+        # 1. Ask the model; it should respond with a tool call
+        # temperature 0 makes the model's choice repeatable run to run
+        response = chat(model=MODEL, messages=messages, tools=TOOLS,
+                        options={"temperature": 0})
+        messages.append(response.message)
 
-    if not response.message.tool_calls:
-        content = response.message.content
-        # The model sometimes writes the tool call as plain JSON text instead
-        # of a real tool call. If that text is a clarify call, recover the
-        # clarifying question rather than showing the user raw JSON.
-        if '"clarify"' in content:
-            try:
-                parsed = json.loads(content)
-                params = parsed.get("parameters") or parsed.get("arguments") or {}
-                question = params.get("question")
-                if question:
-                    return question
-            except (json.JSONDecodeError, AttributeError):
-                pass
-            return "Could you clarify what you mean?"
-        return content  # model answered without a tool
+        # Collect the tool calls -- real ones, or one written as plain text
+        calls = [(c.function.name, c.function.arguments)
+                 for c in (response.message.tool_calls or [])]
+        if not calls:
+            text_call = tool_call_written_as_text(response.message.content)
+            if text_call is None:
+                return response.message.content  # a plain-words answer
+            calls = [text_call]
 
-    # 2. Run each tool the model asked for, and hand the results back
-    for call in response.message.tool_calls:
-        name = call.function.name
-        args = call.function.arguments
-        print(f"\n[Tool call] {name}({json.dumps(args)})")
+        # 2. Run each tool the model asked for, and hand the results back
+        clarified = False
+        for name, args in calls:
+            print(f"\n[Tool call] {name}({json.dumps(args)})")
 
-        # The model decided the question is ambiguous: pass its clarifying
-        # question straight back to the user instead of running anything.
-        if name == "clarify":
-            return args.get("question", "Could you clarify what you mean?")
+            # The model decided the question is ambiguous. In a terminal we
+            # ask the user and keep going; otherwise (tests, scripts) we
+            # return the clarifying question as the answer.
+            if name == "clarify":
+                q = args.get("question", "Could you clarify what you mean?")
+                if not interactive:
+                    return q
+                print(f"\n[Agent asks] {q}")
+                reply = input("[Your answer] ").strip()
+                if not reply:
+                    return q
+                messages.append({"role": "tool", "tool_name": "clarify",
+                                 "content": json.dumps({"user_answered": reply})})
+                clarified = True
+                break
 
-        tool = AVAILABLE_TOOLS.get(name)
-        result = tool(**args) if tool else {"error": f"Unknown tool: {name}"}
-        print(f"[Tool result] {json.dumps(result)}")
+            tool = AVAILABLE_TOOLS.get(name)
+            result = tool(**args) if tool else {"error": f"Unknown tool: {name}"}
+            print(f"[Tool result] {json.dumps(result)}")
 
-        messages.append({"role": "tool", "tool_name": name, "content": json.dumps(result)})
+            messages.append({"role": "tool", "tool_name": name, "content": json.dumps(result)})
+
+        if clarified:
+            continue  # the user answered: let the model decide again
+        break  # tools ran; go explain the result
 
     # 3. Ask the model to explain the result in plain English.
     # The reminder is a guardrail against hallucination: without it the model
@@ -213,11 +243,11 @@ def ask(question: str) -> str:
                    "loans data does not identify borrowers. Do not answer a "
                    "different question instead.",
     })
-    final = chat(model=MODEL, messages=messages)
+    final = chat(model=MODEL, messages=messages, options={"temperature": 0})
     return final.message.content
 
 
 if __name__ == "__main__":
     question = " ".join(sys.argv[1:]) or "How many loans are overdue?"
     print(f"[Question] {question}")
-    print(f"\n[Answer] {ask(question)}")
+    print(f"\n[Answer] {ask(question, interactive=sys.stdin.isatty())}")
